@@ -73,6 +73,35 @@ describe('chat action routes', () => {
     expect(message.requestHistorySync).toHaveBeenCalledWith({ chatJid: expected, ...cursor })
   })
 
+  it.each(['48123456789@s.whatsapp.net', '777@lid'])(
+    'reads international history by %s without rewriting the country code',
+    async (chatId) => {
+      const pn = '48123456789@s.whatsapp.net'
+      await lidMap.save(instanceName, '777@lid', pn)
+      await chats.upsert({ instanceName, chatJid: pn })
+      await messages.upsert({
+        instanceName,
+        chatJid: pn,
+        messageId: 'private',
+        type: 'text',
+        body: 'stored',
+        timestampMs: 100,
+      })
+      await messages.upsert({
+        instanceName,
+        chatJid: '777@lid',
+        messageId: 'alias',
+        type: 'text',
+        body: 'older',
+        timestampMs: 50,
+      })
+      expect((await request('GET', '', undefined, chatId)).json().chat.id).toBe(pn)
+      const result = await request('GET', '/messages?before=101', undefined, chatId)
+      expect(result.statusCode).toBe(200)
+      expect(result.json().messages).toMatchObject([{ id: 'private' }, { id: 'alias' }])
+    },
+  )
+
   it('pins a phone and unarchives it; GET/list expose flags', async () => {
     const result = await request('POST', '/pin', { pinned: true }, '5511999999999')
     expect(result.statusCode).toBe(200)

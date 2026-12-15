@@ -14,6 +14,8 @@ import { type ChatStore, toPublicChat } from '~/store/chats'
 import type { LidMapStore } from '~/store/lid-map'
 import { type MessageStore, toPublicMessage } from '~/store/messages'
 
+const fullPrivateJid = /^\d+@(lid|s\.whatsapp\.net)$/
+
 const ChatParams = z.object({
   chatId: z.string().min(1).describe('Chat JID or phone digits (LID or PN — aliases merged)'),
 })
@@ -86,9 +88,15 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
     return jid
   }
 
+  // Stored conversation IDs already include the country code. Only resolve local aliases for reads.
+  async function storedChatJid(name: string, chatId: string): Promise<string> {
+    if (!fullPrivateJid.test(chatId)) return resolveChatId(name, chatId)
+    return lidMap ? lidMap.resolveCanonical(name, chatId) : chatId
+  }
+
   // The phone indexes history by the original mailbox thread, even when the UI merges its aliases.
   async function historyJid(name: string, chatId: string, oldestMsgId?: string): Promise<string> {
-    if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(chatId)) return resolveChatId(name, chatId)
+    if (!fullPrivateJid.test(chatId)) return resolveChatId(name, chatId)
     if (!oldestMsgId) return chatId
 
     const anchor = await manager.getMessageStores(name)?.messages.getById(oldestMsgId)
@@ -166,7 +174,7 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
     async (request) => {
       const params = request.params
       const name = resolveInstanceName(request)
-      const jid = await resolveChatId(name, params.chatId)
+      const jid = await storedChatJid(name, params.chatId)
       let chat = await chats.get(name, jid)
       // Fallback: try original lid form
       if (!chat && isLidJid(params.chatId)) {
@@ -202,7 +210,7 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
       const params = request.params
       const name = resolveInstanceName(request)
       const q = request.query
-      const jid = await resolveChatId(name, params.chatId)
+      const jid = await storedChatJid(name, params.chatId)
       const aliases = lidMap ? await lidMap.expandAliases(name, jid) : [jid]
       const rows = await messages.listByChat(name, jid, {
         limit: q.limit,
