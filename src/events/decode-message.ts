@@ -75,18 +75,17 @@ export function decodeIncomingMessage(event: any): DecodedMessage | null {
           : event.messageTimestamp * 1000
         : null
 
+  const participant = key.participant || key.participantAlt
+  const participantJid = participant ? bareUserJid(String(participant)) : null
+
   return {
     messageId,
     chatJid: finalChatJid,
     remoteJid: remoteJid ? bareUserJid(remoteJid) : null,
     remoteJidAlt: remoteJidAlt ? bareUserJid(remoteJidAlt) : null,
     lidPnPair,
-    senderJid: remoteJid ? bareUserJid(remoteJid) : null,
-    participantJid: key.participant
-      ? bareUserJid(String(key.participant))
-      : key.participantAlt
-        ? bareUserJid(String(key.participantAlt))
-        : null,
+    senderJid: isGroupJid(finalChatJid) ? participantJid : remoteJid ? bareUserJid(remoteJid) : null,
+    participantJid,
     fromMe: Boolean(key.fromMe),
     timestampMs: ts,
     type,

@@ -408,6 +408,26 @@ describe('EventProcessor', () => {
     expect((await messages.get('sales-1', 'R1'))?.chatJid).toBe('5511888888888@s.whatsapp.net')
   })
 
+  it('keeps the group subject separate from each author and handles a rename', async () => {
+    const remoteJid = '123@g.us'
+    await processor.onGroupSubject('sales-1', remoteJid, 'Operations')
+    const event = textMessageEvent({ remoteJid, pushName: 'Author' })
+    await processor.onMessage('sales-1', { ...event, key: { ...event.key, participant: '111:3@lid' } })
+    expect(await chats.get('sales-1', remoteJid)).toMatchObject({ name: 'Operations', isGroup: true })
+    expect(await messages.get('sales-1', 'MSG001')).toMatchObject({
+      chatJid: remoteJid,
+      senderJid: '111@lid',
+      participantJid: '111@lid',
+      pushName: 'Author',
+    })
+    expect(contacts.byKey.get('sales-1::111@lid')?.pushName).toBe('Author')
+    expect(contacts.byKey.has('sales-1::123@g.us')).toBe(false)
+    await processor.onGroupSubject('sales-1', remoteJid, 'New subject')
+    await processor.onMessage('sales-1', textMessageEvent({ remoteJid, id: 'no-author', pushName: 'Someone' }))
+    expect(await chats.get('sales-1', remoteJid)).toMatchObject({ name: 'New subject' })
+    expect((await messages.get('sales-1', 'no-author'))?.senderJid).toBeNull()
+  })
+
   it('imports tied mailbox pages beyond the SDK limits without live side effects', async () => {
     const jid = '123@g.us'
     const bytes = proto.Message.encode({ conversation: 'history' }).finish()

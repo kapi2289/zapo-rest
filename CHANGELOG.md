@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Group messages retain the group subject and identify the author by participant, without saving their profile name as the group name.
 - Both chat views now load the full chat list and page backwards with an optional beforeId cursor, including messages sent at the same time. History media uses the instance-key route.
 - Decode stored WhatsApp history across all mailbox threads and pages, replacing empty legacy placeholders while preserving live messages and edits.
 - Incoming group calls can now be answered via REST or the softphone when the group key arrives after acceptance.

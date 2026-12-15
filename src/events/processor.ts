@@ -6,7 +6,7 @@ import type { InstanceRecord } from '~/instances/types'
 import { createHash } from 'node:crypto'
 import { MUTE_FOREVER_MS } from '~/lib/chat-actions'
 import { toPublicChat, type UpsertChatInput } from '~/store/chats'
-import { isLidJid, isPnJid, toPnJid } from '~/lib/jid-canon'
+import { isGroupJid, isLidJid, isPnJid, toPnJid } from '~/lib/jid-canon'
 import { getLogger } from '~/lib/logger'
 import { Semaphore } from '~/lib/semaphore'
 import {
@@ -144,10 +144,16 @@ export class EventProcessor {
     })
   }
 
+  async onGroupSubject(instanceName: string, chatJid: string, subject: string): Promise<void> {
+    if (!isGroupJid(chatJid) || !subject.trim()) return
+    await this.deps.chats.upsert({ instanceName, chatJid, isGroup: true, name: subject })
+  }
+
   /** Bump chat preview for user-visible content; still upsert (name/group) for pure protocol. */
   private async projectChat(instanceName: string, decoded: DecodedMessage, chatJid: string): Promise<void> {
     const preview = previewFromDecoded(decoded)
-    const base = { instanceName, chatJid, name: decoded.pushName, isGroup: chatJid.endsWith('@g.us') }
+    const isGroup = isGroupJid(chatJid)
+    const base = { instanceName, chatJid, name: isGroup ? undefined : decoded.pushName, isGroup }
     if (preview || decoded.type !== 'protocol') {
       await this.deps.chats.upsert({
         ...base,
@@ -163,6 +169,19 @@ export class EventProcessor {
   /** Upsert the contact (LID/PN + phone) for inbound messages that carry a pushName. */
   private async projectContact(instanceName: string, decoded: DecodedMessage, chatJid: string): Promise<void> {
     if (!decoded.pushName || decoded.fromMe) return
+    if (isGroupJid(chatJid)) {
+      const jid = decoded.participantJid
+      if (!jid || (!isPnJid(jid) && !isLidJid(jid))) return
+      await this.deps.contacts.upsert({
+        instanceName,
+        jid,
+        pushName: decoded.pushName,
+        lastUpdatedMs: decoded.timestampMs,
+        lid: isLidJid(jid) ? jid : null,
+        phoneNumber: isPnJid(jid) ? jid.split('@')[0] : null,
+      })
+      return
+    }
     const contactJid = isPnJid(chatJid) ? chatJid : (decoded.lidPnPair?.pn ?? decoded.senderJid ?? chatJid)
     await this.deps.contacts.upsert({
       instanceName,
@@ -816,7 +835,13 @@ export class EventProcessor {
     }
     if (!lastId && !count && (isLidJid(chatJid) || (!t.name && !t.unreadCount))) return { chats: 0, messages: 0 }
     const existing = this.deps.pool && (await this.deps.chats.get(instanceName, chatJid))
-    if (existing && !count && existing.lastMessageId === lastId && existing.lastMessagePreview === preview) {
+    if (
+      existing &&
+      !count &&
+      existing.lastMessageId === lastId &&
+      existing.lastMessagePreview === preview &&
+      !(existing.isGroup && !existing.name && t.name)
+    ) {
       return { chats: 0, messages: 0 }
     }
     await this.deps.chats.upsert({
@@ -824,7 +849,7 @@ export class EventProcessor {
       chatJid,
       isGroup: chatJid.endsWith('@g.us'),
       ...(existing
-        ? {}
+        ? { name: existing.isGroup && !existing.name ? t.name : undefined }
         : {
             name: t.name ?? null,
             unreadCount: t.unreadCount ?? 0,

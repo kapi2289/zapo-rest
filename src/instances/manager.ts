@@ -905,6 +905,10 @@ export class InstanceManager {
   }
 
   private async onGroup(name: string, event: WaGroupEvent): Promise<void> {
+    const jid = event.groupJid ?? event.chatJid
+    if (event.action === 'subject' && jid && event.subject) {
+      await this.opts.events?.onGroupSubject(name, jid, event.subject)
+    }
     const row = await this.getRecord(name)
     if (row) await this.opts.webhooks.emit(row, 'group.update', serializeGroupEvent(event))
   }
