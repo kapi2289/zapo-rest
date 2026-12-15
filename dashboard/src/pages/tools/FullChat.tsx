@@ -1,3 +1,4 @@
+import { useChatHistory } from '../../components/useChatHistory'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
@@ -5,7 +6,6 @@ import {
   fetchAuthedBlobUrl,
   getStoredKey,
   listChats,
-  listMessages,
   type Message,
   markChatRead,
   openEventsSse,
@@ -33,7 +33,6 @@ export function FullChatPage({ onLogout }: Props) {
   const { name = '' } = useParams()
   const [chats, setChats] = useState<Chat[]>([])
   const [active, setActive] = useState<string | null>(null)
-  const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
   const [filter, setFilter] = useState('')
   const [tab, setTab] = useState<'all' | 'contacts' | 'groups'>('all')
@@ -65,19 +64,13 @@ export function FullChatPage({ onLogout }: Props) {
     }
   }, [name])
 
-  const refreshMessages = useCallback(
-    async (chatId: string) => {
-      try {
-        const { messages: rows } = await listMessages(name, chatId, 120)
-        setMessages([...rows].reverse())
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Erro msgs')
-      }
-    },
-    [name],
+  const { messages, setMessages, refreshMessages, pane, more, loading, older } = useChatHistory(
+    name,
+    active,
+    120,
+    setError,
   )
 
-  // Load chats
   useEffect(() => {
     void refreshChats()
     const t = setInterval(() => void refreshChats(), 12_000)
@@ -87,7 +80,6 @@ export function FullChatPage({ onLogout }: Props) {
   // Load messages + subscribe presence (PN + LID aliases) when chat selected
   useEffect(() => {
     if (!active) return
-    void refreshMessages(active)
     setPeerState({})
     void (async () => {
       try {
@@ -101,7 +93,7 @@ export function FullChatPage({ onLogout }: Props) {
         /* presence optional */
       }
     })()
-  }, [active, name, refreshMessages, chats])
+  }, [active, name, chats])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -130,42 +122,38 @@ export function FullChatPage({ onLogout }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, active, name, avatars])
 
-  // Resolve media blob URLs for messages with API media paths
+  // Release the previous conversation's objects and avoid retrying expired media on each page.
+  const mediaCache = useRef(new Map<string, string | null>())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache lifetime follows the selected conversation
+  useEffect(() => {
+    const cache = new Map<string, string | null>()
+    mediaCache.current = cache
+    setMediaBlobs({})
+    return () => {
+      for (const url of cache.values()) if (url) URL.revokeObjectURL(url)
+    }
+  }, [active, name])
+
   useEffect(() => {
     let cancelled = false
+    const cache = mediaCache.current
     void (async () => {
       for (const m of messages) {
-        if (
-          !m.hasMedia &&
-          m.type !== 'image' &&
-          m.type !== 'audio' &&
-          m.type !== 'document' &&
-          m.type !== 'sticker' &&
-          m.type !== 'video'
-        ) {
-          continue
+        if (cancelled) return
+        if (!m.hasMedia || m.isDeleted || m.type === 'document' || cache.has(m.id)) continue
+        const url = await fetchAuthedBlobUrl(`/v1/messages/${encodeURIComponent(m.id)}/media?proxy=1`)
+        if (cancelled) {
+          if (url) URL.revokeObjectURL(url)
+          return
         }
-        if (mediaBlobs[m.id]) continue
-        const path =
-          m.mediaUrl && !m.mediaUrl.includes('mmg.whatsapp.net')
-            ? m.mediaUrl
-            : `/v1/instances/${encodeURIComponent(name)}/messages/${encodeURIComponent(m.id)}/media`
-        if (path.startsWith('http') && !path.includes(window.location.host) && !path.includes('/v1/')) {
-          // external URL (S3 public) — use directly
-          if (!cancelled) setMediaBlobs((p) => ({ ...p, [m.id]: path }))
-          continue
-        }
-        const blobUrl = await fetchAuthedBlobUrl(path.startsWith('/') ? path : path)
-        if (blobUrl && !cancelled) {
-          setMediaBlobs((p) => ({ ...p, [m.id]: blobUrl }))
-        }
+        cache.set(m.id, url)
+        setMediaBlobs((previous) => ({ ...previous, [m.id]: url ?? '' }))
       }
     })()
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, name, mediaBlobs])
+  }, [messages])
 
   // Realtime SSE (server → client)
   useEffect(() => {
@@ -196,6 +184,7 @@ export function FullChatPage({ onLogout }: Props) {
               void refreshChats()
               const msg = data as Partial<Message> & { id?: string; chatId?: string }
               if (msg?.id && msg.chatId && activeRef.current === msg.chatId) {
+                const { id, chatId } = msg
                 setMessages((prev) => {
                   if (prev.some((m) => m.id === msg.id)) {
                     return prev.map((m) =>
@@ -203,8 +192,8 @@ export function FullChatPage({ onLogout }: Props) {
                         ? {
                             ...m,
                             ...msg,
-                            id: msg.id,
-                            chatId: msg.chatId,
+                            id,
+                            chatId,
                             ack: Math.max(m.ack, msg.ack ?? 0),
                           }
                         : m,
@@ -213,8 +202,8 @@ export function FullChatPage({ onLogout }: Props) {
                   return [
                     ...prev,
                     {
-                      id: msg.id,
-                      chatId: msg.chatId,
+                      id,
+                      chatId,
                       from: (msg.from as string) ?? null,
                       participant: (msg.participant as string) ?? null,
                       fromMe: Boolean(msg.fromMe),
@@ -304,7 +293,7 @@ export function FullChatPage({ onLogout }: Props) {
       if (peerClearTimer.current) clearTimeout(peerClearTimer.current)
       es?.close()
     }
-  }, [name, refreshChats])
+  }, [name, refreshChats, setMessages])
 
   const filtered = useMemo(() => {
     let list = chats
@@ -344,7 +333,7 @@ export function FullChatPage({ onLogout }: Props) {
         await sendMedia(name, mode, {
           to: active,
           mediaUrl: mediaUrl.trim(),
-          caption: caption | undefined,
+          caption: caption || undefined,
           fileName: mode === 'document' ? fileName : undefined,
           ptt: mode === 'audio' ? true : undefined,
         })
@@ -355,7 +344,7 @@ export function FullChatPage({ onLogout }: Props) {
           to: active,
           latitude: Number(lat),
           longitude: Number(lng),
-          name: caption | undefined,
+          name: caption || undefined,
         })
         setCaption('')
       }
@@ -458,7 +447,12 @@ export function FullChatPage({ onLogout }: Props) {
                 </div>
               </header>
 
-              <div className="chat-messages">
+              <div className="chat-messages" ref={pane}>
+                {more && (
+                  <button type="button" className="btn ghost small" onClick={older} disabled={loading}>
+                    Carregar mensagens anteriores
+                  </button>
+                )}
                 {messages.map((m) => (
                   <div key={m.id} className={`bubble ${m.fromMe ? 'me' : 'them'}`}>
                     {!m.fromMe && m.pushName && <div className="bubble-name">{m.pushName}</div>}
@@ -617,6 +611,12 @@ function AckTicks({ ack }: { ack: number }) {
 function MessageBody({ m, blobUrl }: { m: Message; blobUrl?: string }) {
   if (m.isDeleted) return <div className="bubble-body muted">Mensagem apagada</div>
 
+  if (blobUrl === '')
+    return (
+      <div className="bubble-body">
+        {m.caption} <span className="muted">[mídia indisponível]</span>
+      </div>
+    )
   if (m.type === 'image' || m.type === 'sticker') {
     return (
       <div className="bubble-body media">
@@ -660,7 +660,7 @@ function MessageBody({ m, blobUrl }: { m: Message; blobUrl?: string }) {
   }
 
   if (m.type === 'document') {
-    const href = blobUrl | m.mediaUrl
+    const href = blobUrl || m.hasMedia
     return (
       <div className="bubble-body media doc">
         <span>📄 {m.mediaFilename || m.body || 'documento'}</span>
@@ -672,15 +672,16 @@ function MessageBody({ m, blobUrl }: { m: Message; blobUrl?: string }) {
               if (blobUrl) {
                 const a = document.createElement('a')
                 a.href = blobUrl
-                a.download = m.mediaFilename | 'document'
+                a.download = m.mediaFilename || 'document'
                 a.click()
-              } else if (m.mediaUrl) {
-                void fetchAuthedBlobUrl(m.mediaUrl).then((u) => {
+              } else if (m.hasMedia) {
+                void fetchAuthedBlobUrl(`/v1/messages/${encodeURIComponent(m.id)}/media?proxy=1`).then((u) => {
                   if (!u) return
                   const a = document.createElement('a')
                   a.href = u
-                  a.download = m.mediaFilename | 'document'
+                  a.download = m.mediaFilename || 'document'
                   a.click()
+                  URL.revokeObjectURL(u)
                 })
               }
             }}

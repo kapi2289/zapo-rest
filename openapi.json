@@ -25688,6 +25688,16 @@
           },
           {
             "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": "query",
+            "name": "beforeId",
+            "required": false,
+            "description": "Use with before to page through messages sharing a timestamp"
+          },
+          {
+            "schema": {
               "type": "number"
             },
             "in": "query",

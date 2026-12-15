@@ -219,12 +219,24 @@ export function rotateKey(name: string) {
 }
 
 // ── Chats / messages ────────────────────────────────────────────────────────
-export function listChats(_name: string, limit = 100) {
-  return request<{ chats: Chat[] }>(`/v1/chats?limit=${limit}`)
+export async function listChats(_name: string) {
+  const chats = new Map<string, Chat>()
+  for (let offset = 0; ; offset += 200) {
+    const page = await request<{ chats: Chat[] }>(`/v1/chats?limit=200&offset=${offset}`)
+    const previous = chats.size
+    for (const chat of page.chats) chats.set(chat.id, chat)
+    if (page.chats.length < 200 || chats.size === previous) break
+  }
+  return { chats: [...chats.values()] }
 }
 
-export function listMessages(_name: string, chatId: string, limit = 80) {
-  return request<{ messages: Message[] }>(`/v1/chats/${enc(chatId)}/messages?limit=${limit}`)
+export function listMessages(_name: string, chatId: string, limit = 80, before?: Message) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (before?.timestamp != null) {
+    params.set('before', String(before.timestamp))
+    params.set('beforeId', before.id)
+  }
+  return request<{ messages: Message[] }>(`/v1/chats/${enc(chatId)}/messages?${params}`)
 }
 
 export function markChatRead(_name: string, chatId: string, messageIds: string[]) {

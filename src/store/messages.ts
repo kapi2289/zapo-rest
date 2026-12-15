@@ -122,10 +122,7 @@ export function toPublicMessage(m: AppMessage, opts?: { instanceName?: string })
    * - `mediaUrl` / storage public URL: direct object (has type extension, loses original name)
    * - `mediaDownloadUrl`: API path that sets Content-Disposition with this message's original filename
    */
-  const apiDownload =
-    m.hasMedia && opts?.instanceName
-      ? `/v1/instances/${encodeURIComponent(opts.instanceName)}/messages/${encodeURIComponent(m.messageId)}/media`
-      : null
+  const apiDownload = m.hasMedia && opts?.instanceName ? `/v1/messages/${encodeURIComponent(m.messageId)}/media` : null
   // Prefer stored public storage URL when present (S3/local base); else API path
   let mediaUrl = m.mediaUrl
   if (!mediaUrl && apiDownload) mediaUrl = apiDownload
@@ -260,6 +257,7 @@ export class MessageStore {
     opts: {
       limit?: number
       beforeTs?: number
+      beforeId?: string
       afterTs?: number
       fromMe?: boolean
       /** Extra JIDs (LID aliases) that belong to the same conversation */
@@ -280,7 +278,10 @@ export class MessageStore {
       values.push(jids)
     }
 
-    if (opts.beforeTs != null) {
+    if (opts.beforeTs != null && opts.beforeId) {
+      conditions.push(`(timestamp_ms,message_id) < ($${i++}::bigint,$${i++}::text)`)
+      values.push(opts.beforeTs, opts.beforeId)
+    } else if (opts.beforeTs != null) {
       conditions.push(`timestamp_ms < $${i++}`)
       values.push(opts.beforeTs)
     }

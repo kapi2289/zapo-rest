@@ -244,7 +244,7 @@ export class ChatStore {
 
     const params: unknown[] = [instanceName, opts.limit]
     let pageClause = ''
-    let orderClause = 'ORDER BY r.pinned DESC, r.last_message_ts DESC NULLS LAST LIMIT $2 OFFSET $3'
+    let orderClause = 'ORDER BY r.pinned DESC, r.last_message_ts DESC NULLS LAST, r.chat_jid LIMIT $2 OFFSET $3'
     if (opts.before != null) {
       params.push(opts.before)
       pageClause = 'AND r.last_message_ts < $3'

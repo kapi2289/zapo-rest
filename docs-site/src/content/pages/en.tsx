@@ -1427,6 +1427,7 @@ POST /v1/chats/:chatId/mute      { "muted": true, "until": "2090-01-01T00:00:00Z
 POST /v1/chats/:chatId/lock      { "locked": true }
 POST /v1/chats/:chatId/clear     { "deleteStarred": false, "deleteMedia": false }
 POST /v1/chats/:chatId/delete    { "deleteMedia": false }
+GET /v1/chats/:chatId/messages?before=1700000000000&beforeId=ABC123
 DELETE /v1/chats/:chatId/messages/:messageId/for-me?deleteMedia=true`}
         />
         <p>Pinning also clears archive. Locking clears both archive and pin. Use false to unpin, unmute or unlock.</p>

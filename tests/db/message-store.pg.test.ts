@@ -97,6 +97,15 @@ describe.skipIf(!pool)('MessageStore (Postgres)', () => {
     expect(del?.isDeleted).toBe(true)
   })
 
+  it('continues through messages with the same timestamp', async () => {
+    for (const messageId of ['T1', 'T2', 'T3']) {
+      await messages.upsert({ instanceName: inst, chatJid: 'tie@g.us', messageId, timestampMs: 100, type: 'text' })
+    }
+    const rows = await messages.listByChat(inst, 'tie@g.us', { beforeTs: 100, beforeId: 'T3' })
+    expect(rows.map((m) => m.messageId)).toEqual(['T2', 'T1'])
+    expect(await messages.listByChat(inst, 'tie@g.us', { beforeTs: 100 })).toHaveLength(0)
+  })
+
   it('listByChat orders and filters; rekeyChat moves threads', async () => {
     await messages.upsert({
       instanceName: inst,

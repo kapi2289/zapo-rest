@@ -1483,7 +1483,7 @@ export const ENDPOINTS: EndpointDoc[] = [
     description: 'Paginated history (newest first). Includes messages stored under any LID alias of the chat.',
     tags: ['Chats'],
     security: true,
-    params: ['limit', 'before', 'after', 'downloadMedia', 'chatId'],
+    params: ['limit', 'before', 'beforeId', 'after', 'downloadMedia', 'chatId'],
     bodyExample: null,
     responses: ['200'],
   },

@@ -1,5 +1,6 @@
+import { useChatHistory } from '../components/useChatHistory'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type Chat, listChats, listMessages, type Message, openEventsSse, sendText } from '../api/client'
+import { type Chat, listChats, type Message, openEventsSse, sendText } from '../api/client'
 
 type Props = {
   instanceName: string
@@ -8,7 +9,6 @@ type Props = {
 export function ChatPanel({ instanceName }: Props) {
   const [chats, setChats] = useState<Chat[]>([])
   const [activeChat, setActiveChat] = useState<string | null>(null)
-  const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
   const [filter, setFilter] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -28,17 +28,11 @@ export function ChatPanel({ instanceName }: Props) {
     }
   }, [instanceName])
 
-  const refreshMessages = useCallback(
-    async (chatId: string) => {
-      try {
-        const { messages: rows } = await listMessages(instanceName, chatId, 80)
-        setMessages([...rows].reverse())
-        setError(null)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load messages')
-      }
-    },
-    [instanceName],
+  const { messages, setMessages, refreshMessages, pane, more, loading, older } = useChatHistory(
+    instanceName,
+    activeChat,
+    80,
+    setError,
   )
 
   useEffect(() => {
@@ -46,10 +40,6 @@ export function ChatPanel({ instanceName }: Props) {
     const t = setInterval(() => void refreshChats(), 15_000)
     return () => clearInterval(t)
   }, [refreshChats])
-
-  useEffect(() => {
-    if (activeChat) void refreshMessages(activeChat)
-  }, [activeChat, refreshMessages])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -129,7 +119,7 @@ export function ChatPanel({ instanceName }: Props) {
       if (retry) clearTimeout(retry)
       es?.close()
     }
-  }, [instanceName, refreshChats])
+  }, [instanceName, refreshChats, setMessages])
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase()
@@ -200,7 +190,12 @@ export function ChatPanel({ instanceName }: Props) {
               </span>
             </header>
             {error && <p className="error">{error}</p>}
-            <div className="chat-messages">
+            <div className="chat-messages" ref={pane}>
+              {more && (
+                <button type="button" className="btn ghost small" onClick={older} disabled={loading}>
+                  Load older messages
+                </button>
+              )}
               {messages.map((m) => (
                 <div key={m.id} className={`bubble ${m.fromMe ? 'me' : 'them'}`}>
                   {!m.fromMe && m.pushName && <div className="bubble-name">{m.pushName}</div>}

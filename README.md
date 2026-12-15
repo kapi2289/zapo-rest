@@ -494,7 +494,7 @@ POST /v1/communities/:communityId/owner         # { "user": "phone, JID, LID or 
 # Chats / history — named or short
 GET /v1/instances/:name/chats
 GET /v1/chats                                   # instance key
-GET /v1/instances/:name/chats/:chatId/messages
+GET /v1/chats/:chatId/messages                 # optional ?before=<timestamp_ms>&beforeId=<message_id>
 POST /v1/instances/:name/chats/:chatId/messages/read
 POST /v1/instances/:name/chats/:chatId/history-sync
 POST /v1/chats/:chatId/pin                     # { "pinned": true }

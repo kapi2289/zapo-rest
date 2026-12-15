@@ -43,6 +43,7 @@ const ListChatsQuery = z.object({
 const ListMessagesQuery = z.object({
   limit: z.coerce.number().int().positive().max(200).optional(),
   before: z.coerce.number().optional().describe('timestamp_ms cursor (exclusive)'),
+  beforeId: z.string().min(1).optional().describe('Use with before to page through messages sharing a timestamp'),
   after: z.coerce.number().optional(),
   downloadMedia: z
     .union([z.boolean(), z.string()])
@@ -194,6 +195,7 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
       const rows = await messages.listByChat(name, jid, {
         limit: q.limit,
         beforeTs: q.before,
+        beforeId: q.beforeId,
         afterTs: q.after,
         chatJids: aliases,
       })
