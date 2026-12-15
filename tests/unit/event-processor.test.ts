@@ -1,3 +1,4 @@
+import { proto } from 'zapo-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventProcessor } from '~/events/processor'
 import {
@@ -407,6 +408,39 @@ describe('EventProcessor', () => {
     expect((await messages.get('sales-1', 'R1'))?.chatJid).toBe('5511888888888@s.whatsapp.net')
   })
 
+  it('imports tied mailbox pages beyond the SDK limits without live side effects', async () => {
+    const jid = '123@g.us'
+    const bytes = proto.Message.encode({ conversation: 'history' }).finish()
+    const rows = Array.from({ length: 251 }, (_, i) => ({
+      id: String(1000 - i),
+      timestampMs: 1700000000000,
+      messageBytes: bytes,
+      fromMe: true,
+    }))
+    const imageBytes = proto.Message.encode({
+      associatedChildMessage: { message: { imageMessage: { caption: 'photo', mimetype: 'image/jpeg' } } },
+    }).finish()
+    rows.splice(1, 1, { id: '999', messageBytes: imageBytes, fromMe: true, timestampMs: 1700000000000 })
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ jid }] })
+      .mockResolvedValueOnce({ rows: rows.slice(0, 250) })
+      .mockResolvedValueOnce({ rows: rows.slice(250) })
+      .mockResolvedValueOnce({ rows: [] })
+    const importer = new EventProcessor({ env: makeEnv(), messages, chats, lidMap, webhooks, pool: { query } } as never)
+    expect(await importer.importMailboxHistory('sales-1')).toEqual({ chats: 1, messages: 251 })
+    expect(query.mock.calls[2]?.[1]).toEqual(['sales-1', jid, 1700000000000, '751'])
+    expect(await messages.get('sales-1', '750')).toMatchObject({
+      body: 'history',
+      type: 'text',
+      source: 'history',
+      fromMe: true,
+    })
+    expect((await chats.get('sales-1', jid))?.lastMessagePreview).toBe('history')
+    expect(await messages.get('sales-1', '999')).toMatchObject({ type: 'image', caption: 'photo', hasMedia: true })
+    expect(webhooks.emit).not.toHaveBeenCalled()
+  })
+
   it('importFromZapoStore imports contacts/threads/messages', async () => {
     const client = {
       store: {
@@ -496,17 +530,19 @@ describe('EventProcessor', () => {
 
   it('importFromZapoStore loads contacts from mailbox_contacts when list() is absent', async () => {
     const pool = {
-      query: vi.fn(async () => ({
-        rows: [
-          {
-            jid: '5511666666666@s.whatsapp.net',
-            display_name: 'FromSQL',
-            push_name: 'SQL',
-            lid: '777@lid',
-            phone_number: '5511666666666',
-            last_updated_ms: 1_700_000_000,
-          },
-        ],
+      query: vi.fn(async (sql: string) => ({
+        rows: !sql.includes('mailbox_contacts')
+          ? []
+          : [
+              {
+                jid: '5511666666666@s.whatsapp.net',
+                display_name: 'FromSQL',
+                push_name: 'SQL',
+                lid: '777@lid',
+                phone_number: '5511666666666',
+                last_updated_ms: 1_700_000_000,
+              },
+            ],
       })),
     }
 

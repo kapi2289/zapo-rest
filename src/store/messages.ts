@@ -207,6 +207,9 @@ export class MessageStore {
  source = CASE WHEN app_messages.source = 'history' AND EXCLUDED.source = 'live' THEN 'live' ELSE app_messages.source END,
  raw = CASE WHEN EXCLUDED.raw::text = '{}'::text THEN app_messages.raw ELSE EXCLUDED.raw END,
  updated_at = now()
+ WHERE EXCLUDED.source <> 'history' OR (app_messages.source = 'history'
+ AND app_messages.type = 'unknown' AND app_messages.raw ? 'fromZapoStore'
+ AND NOT app_messages.is_deleted AND NOT app_messages.is_edited)
  RETURNING *`,
         [
           input.instanceName,

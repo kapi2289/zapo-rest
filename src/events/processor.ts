@@ -1,3 +1,4 @@
+import { proto } from 'zapo-js'
 import type { WaAppStateMutationEvent, WaClient } from 'zapo-js'
 import type { Env } from '~/config/env'
 import type { InstanceRepo } from '~/instances/repo'
@@ -601,7 +602,7 @@ export class EventProcessor {
   }
 
   /**
-   * Copy recent threads/messages from zapo postgres mailbox into app_* tables.
+   * Copy threads/messages from zapo postgres mailbox into app_* tables.
    * Does NOT create empty LID contact-threads as chats (that inflated the list).
    * Contacts are imported first so lid_map can resolve PN before chats land.
    */
@@ -617,7 +618,9 @@ export class EventProcessor {
 
     // Contacts first so lid_map can resolve PN before threads land.
     await this.importZapoContacts(instanceName, contactStore)
-    const { chats, messages } = await this.importZapoThreads(instanceName, threadStore, messageStore)
+    const { chats, messages } = this.deps.pool
+      ? await this.importMailboxHistory(instanceName)
+      : await this.importZapoThreads(instanceName, threadStore, messageStore)
 
     this.log.info({ instanceName, chats, messages }, 'imported from zapo store')
     return { chats, messages }
@@ -706,6 +709,45 @@ export class EventProcessor {
     if (isLidJid(c.jid)) await this.recordLidPn(instanceName, c.jid, pn)
   }
 
+  /** Also usable offline, without opening a second WhatsApp connection or emitting webhooks. */
+  async importMailboxHistory(instanceName: string): Promise<{ chats: number; messages: number }> {
+    const pool = this.deps.pool
+    if (!pool) throw new Error('Mailbox history requires a PostgreSQL pool')
+    const { rows } = await pool.query(
+      `SELECT jid, name, unread_count AS "unreadCount", archived, pinned,
+       mute_end_ms::float8 AS "muteEndMs", marked_as_unread AS "markedAsUnread"
+       FROM mailbox_threads WHERE session_id = $1 ORDER BY jid`,
+      [instanceName],
+    )
+    return this.importZapoThreads(instanceName, { list: () => rows }, null)
+  }
+
+  // The SDK's beforeTimestampMs cursor skips messages tied on a page boundary.
+  private async *mailboxPages(instanceName: string, jid: string): AsyncGenerator<ZapoThreadMessage[]> {
+    const pool = this.deps.pool
+    if (!pool) return
+    let cursor: ZapoThreadMessage | undefined
+    while (true) {
+      const result: import('pg').QueryResult<ZapoThreadMessage> = await pool.query(
+        `SELECT m.message_id AS id, m.sender_jid AS "senderJid", m.participant_jid AS "participantJid",
+         m.from_me AS "fromMe", m.timestamp_ms::float8 AS "timestampMs", m.message_bytes AS "messageBytes"
+         FROM mailbox_messages m
+         WHERE m.session_id = $1 AND m.thread_jid = $2
+         AND ($3::bigint IS NULL OR (m.timestamp_ms,m.message_id) < ($3::bigint,$4::text))
+         AND NOT EXISTS (SELECT 1 FROM app_messages a
+           WHERE a.instance_name = m.session_id AND a.message_id = m.message_id
+           AND NOT (a.source = 'history' AND a.type = 'unknown' AND a.raw ? 'fromZapoStore'
+             AND NOT a.is_edited AND NOT a.is_deleted))
+         ORDER BY m.timestamp_ms DESC, m.message_id DESC LIMIT 250`,
+        [instanceName, jid, cursor?.timestampMs ?? null, cursor?.id ?? null],
+      )
+      if (!result.rows.length) return
+      yield result.rows
+      if (result.rows.length < 250) return
+      cursor = result.rows.at(-1)
+    }
+  }
+
   /** Materialize only threads that already have mailbox messages (skip @lid ghosts). */
   private async importZapoThreads(
     instanceName: string,
@@ -716,7 +758,7 @@ export class EventProcessor {
   ): Promise<{ chats: number; messages: number }> {
     // WaThreadStore.list exists; don't call it as a truthiness probe (that double-fires).
     if (typeof threadStore?.list !== 'function') return { chats: 0, messages: 0 }
-    const threads = await threadStore.list()
+    const threads = await threadStore.list(2_147_483_647)
     let chats = 0
     let messages = 0
     for (const t of threads ?? []) {
@@ -738,38 +780,63 @@ export class EventProcessor {
     if (threadJid.endsWith('@newsletter')) return { chats: 0, messages: 0 }
     if (threadJid === '0@s.whatsapp.net' || threadJid.endsWith('@broadcast')) return { chats: 0, messages: 0 }
 
-    const threadMsgs: readonly ZapoThreadMessage[] = messageStore?.listByThread
-      ? ((await messageStore.listByThread(threadJid, 50)) ?? [])
-      : []
-
-    // Skip empty contact ghosts (majority of @lid noise)
-    if (threadMsgs.length === 0 && !t.name && !t.unreadCount) return { chats: 0, messages: 0 }
-
-    let chatJid = threadJid
-    if (this.deps.lidMap && isLidJid(threadJid)) {
-      chatJid = await this.deps.lidMap.resolveCanonical(instanceName, threadJid)
+    const chatJid = await this.canonicalChatJid(instanceName, threadJid)
+    const pages = this.deps.pool
+      ? this.mailboxPages(instanceName, threadJid)
+      : [(await messageStore?.listByThread?.(threadJid, 2_147_483_647)) ?? []]
+    let count = 0
+    let lastId: string | null = null
+    let lastTs: number | null = null
+    let preview: string | null = null
+    for await (const page of pages) {
+      const result = await this.importThreadMessages(instanceName, page, chatJid)
+      count += result.count
+      if (lastId === null && result.lastId) {
+        lastId = result.lastId
+        lastTs = result.lastTs
+        preview = result.preview
+      }
     }
-    // Still LID with no PN and no real msgs → skip (don't pollute list)
-    if (isLidJid(chatJid) && threadMsgs.length === 0) return { chats: 0, messages: 0 }
-
-    const { lastId, lastTs, count } = await this.importThreadMessages(instanceName, threadMsgs, chatJid)
     if (await this.deps.chats.actions.isDeleted(instanceName, chatJid)) return { chats: 0, messages: count }
-
-    if (threadMsgs.length === 0 && !t.name && !t.unreadCount) return { chats: 0, messages: count }
+    if (this.deps.pool) {
+      // Recover previews even if a previous run stopped between message and chat writes.
+      const { rows } = await this.deps.pool.query(
+        `SELECT message_id, timestamp_ms, type, left(coalesce(nullif(body,''),nullif(caption,'')),200) AS preview
+         FROM app_messages WHERE instance_name=$1 AND chat_jid=$2 AND NOT is_deleted
+         AND type NOT IN ('protocol','revoke','unknown')
+         ORDER BY timestamp_ms DESC NULLS LAST, message_id DESC LIMIT 1`,
+        [instanceName, chatJid],
+      )
+      const latest = rows[0]
+      if (latest) {
+        lastId = latest.message_id
+        lastTs = Number(latest.timestamp_ms)
+        preview = latest.preview ?? `[${latest.type}]`
+      }
+    }
+    if (!lastId && !count && (isLidJid(chatJid) || (!t.name && !t.unreadCount))) return { chats: 0, messages: 0 }
+    const existing = this.deps.pool && (await this.deps.chats.get(instanceName, chatJid))
+    if (existing && !count && existing.lastMessageId === lastId && existing.lastMessagePreview === preview) {
+      return { chats: 0, messages: 0 }
+    }
     await this.deps.chats.upsert({
       instanceName,
       chatJid,
-      name: t.name ?? null,
       isGroup: chatJid.endsWith('@g.us'),
-      unreadCount: t.unreadCount ?? 0,
-      archived: t.archived,
-      pinned: t.pinned,
-      muteEndMs: t.muteEndMs,
-      markedAsUnread: t.markedAsUnread ?? false,
+      ...(existing
+        ? {}
+        : {
+            name: t.name ?? null,
+            unreadCount: t.unreadCount ?? 0,
+            archived: t.archived,
+            pinned: t.pinned,
+            muteEndMs: t.muteEndMs,
+            markedAsUnread: t.markedAsUnread ?? false,
+            raw: t,
+          }),
       lastMessageId: lastId,
       lastMessageTs: lastTs,
-      lastMessagePreview: lastId ? '[histórico]' : null,
-      raw: t,
+      lastMessagePreview: preview,
     })
     return { chats: 1, messages: count }
   }
@@ -778,32 +845,58 @@ export class EventProcessor {
     instanceName: string,
     threadMsgs: readonly ZapoThreadMessage[],
     chatJid: string,
-  ): Promise<{ lastId: string | null; lastTs: number | null; count: number }> {
+  ): Promise<{ lastId: string | null; lastTs: number | null; preview: string | null; count: number }> {
+    let preview: string | null = null
     let lastId: string | null = null
     let lastTs: number | null = null
     let count = 0
     for (const m of threadMsgs) {
       const msgChat = await this.canonicalThreadJid(instanceName, m.threadJid, chatJid)
-      const materialized = await this.deps.messages.upsert({
-        instanceName,
-        messageId: m.id,
-        chatJid: msgChat,
-        senderJid: m.senderJid ?? null,
-        participantJid: m.participantJid ?? null,
-        fromMe: Boolean(m.fromMe),
-        timestampMs: m.timestampMs ?? null,
-        type: 'unknown',
-        source: 'history',
-        raw: { fromZapoStore: true, hasBytes: Boolean(m.messageBytes) },
-      })
+      let decoded: DecodedMessage | null = null
+      if (m.messageBytes instanceof Uint8Array && m.messageBytes.length) {
+        try {
+          decoded = decodeIncomingMessage({
+            key: { id: m.id, remoteJid: msgChat, fromMe: m.fromMe, participant: m.participantJid },
+            message: proto.Message.decode(m.messageBytes),
+          })
+        } catch {
+          this.log.warn({ instanceName }, 'Invalid mailbox protobuf, keeping a retryable history stub')
+        }
+      }
+      const materialized = decoded
+        ? await this.projectMessage(
+            instanceName,
+            {
+              ...decoded,
+              timestampMs: m.timestampMs ?? null,
+              senderJid: m.senderJid ?? decoded.senderJid,
+              participantJid: m.participantJid ?? decoded.participantJid,
+            },
+            msgChat,
+            'history',
+          )
+        : await this.deps.messages.upsert({
+            instanceName,
+            messageId: m.id,
+            chatJid: msgChat,
+            senderJid: m.senderJid ?? null,
+            participantJid: m.participantJid ?? null,
+            fromMe: Boolean(m.fromMe),
+            timestampMs: m.timestampMs ?? null,
+            type: 'unknown',
+            source: 'history',
+            raw: { fromZapoStore: true, hasBytes: Boolean(m.messageBytes) },
+          })
       if (!materialized) continue
       count++
-      if (m.timestampMs != null && (lastTs == null || m.timestampMs >= lastTs)) {
+      const text = decoded ? previewFromDecoded(decoded) : ''
+      if (text && m.timestampMs != null && (lastTs == null || m.timestampMs > lastTs)) {
+        preview = text
         lastTs = m.timestampMs
         lastId = m.id
       }
     }
-    return { lastId, lastTs, count }
+    return { lastId, lastTs, preview, count }
   }
 
   /** Per-message thread jid, canonicalized to PN when a lid_map is available. */

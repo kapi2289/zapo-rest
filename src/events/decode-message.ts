@@ -114,6 +114,8 @@ const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker', '
 
 /** Envelopes whose real payload lives on `.message`. Mirrors zapo `unwrapMessage`. */
 const INBOUND_WRAPPERS = [
+  'associatedChildMessage',
+  'lottieStickerMessage',
   'ephemeralMessage',
   'groupMentionedMessage',
   'botInvokeMessage',
@@ -171,6 +173,8 @@ function detectType(message: any): string {
   if (extra) return extra.type
   if (message.richResponseMessage || message.botForwardedMessage) return 'text'
   if (message.conversation || message.extendedTextMessage) return 'text'
+  if (message.albumMessage) return 'album'
+  if (message.messageHistoryNotice || message.messageHistoryBundle || message.placeholderMessage) return 'protocol'
   if (message.imageMessage) return 'image'
   if (message.videoMessage) return 'video'
   if (message.audioMessage) return 'audio'
@@ -222,6 +226,7 @@ function extractBody(message: any): string | null {
 // biome-ignore lint/suspicious/noExplicitAny: proto bag
 function extractCaption(message: any): string | null {
   if (!message) return null
+  if (message.protocolMessage?.editedMessage) return extractCaption(message.protocolMessage.editedMessage)
   const caps = [
     message.imageMessage?.caption,
     message.videoMessage?.caption,

@@ -20,6 +20,16 @@ describe.skipIf(!pool)('MessageStore (Postgres)', () => {
     await wipeInstance(db, inst)
   })
 
+  it('fills only legacy placeholders on history replay', async () => {
+    const row = { instanceName: inst, chatJid: '123@g.us', messageId: 'old', source: 'history' }
+    await messages.upsert({ ...row, type: 'unknown', raw: { fromZapoStore: true } })
+    expect((await messages.upsert({ ...row, type: 'text', body: 'decoded' }))?.body).toBe('decoded')
+    expect(await messages.upsert({ ...row, type: 'text', body: 'duplicate' })).toBeNull()
+    await messages.upsert({ ...row, source: 'live', type: 'text', body: 'live' })
+    expect(await messages.upsert({ ...row, type: 'text', body: 'stale' })).toBeNull()
+    expect((await messages.get(inst, 'old'))?.body).toBe('live')
+  })
+
   it('upsert is idempotent and GREATEST(ack) wins', async () => {
     const a = await messages.upsert({
       instanceName: inst,
