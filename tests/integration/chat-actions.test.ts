@@ -16,6 +16,10 @@ function fakeChatActions() {
   }
 }
 
+function fakeHistoryClient() {
+  return { requestHistorySync: vi.fn(async () => ({ messageId: 'sync-request' })) }
+}
+
 const jid = '5511999999999@s.whatsapp.net'
 const instanceName = 'chat-actions'
 
@@ -23,6 +27,8 @@ describe('chat action routes', () => {
   let ctx: TestApp
   let apiKey: string
   const chat = fakeChatActions()
+  const message = fakeHistoryClient()
+  const getById = vi.fn<(id: string) => Promise<{ threadJid: string } | undefined>>()
   const messages = new MemoryMessageStore()
   const chats = new MemoryChatStore(messages)
   const lidMap = new MemoryLidMapStore()
@@ -37,7 +43,8 @@ describe('chat action routes', () => {
   beforeAll(async () => {
     ctx = await buildTestApp({ chats: chats as never, messages: messages as never, lidMap: lidMap as never })
     apiKey = (await createInstance(ctx.app, instanceName)).apiKey
-    vi.spyOn(ctx.manager, 'requireRegisteredClient').mockReturnValue({ chat } as never)
+    vi.spyOn(ctx.manager, 'requireRegisteredClient').mockReturnValue({ chat, message } as never)
+    vi.spyOn(ctx.manager, 'getMessageStores').mockReturnValue({ messages: { getById } } as never)
   })
   beforeEach(async () => {
     vi.clearAllMocks()
@@ -48,6 +55,22 @@ describe('chat action routes', () => {
   })
   afterAll(async () => {
     await ctx.app.close()
+  })
+
+  it.each([
+    ['48123456789@s.whatsapp.net', undefined, '48123456789@s.whatsapp.net'],
+    ['777@lid', undefined, '777@lid'],
+    ['48123456789@s.whatsapp.net', '777@lid', '777@lid'],
+    ['777@lid', '48123456789@s.whatsapp.net', '48123456789@s.whatsapp.net'],
+    ['48123456789@s.whatsapp.net', '888@lid', '48123456789@s.whatsapp.net'],
+    ['120363@g.us', '777@lid', '120363@g.us'],
+  ])('syncs %s using the matching mailbox identity %s', async (chatId, original, expected) => {
+    await lidMap.save(instanceName, '777@lid', '48123456789@s.whatsapp.net')
+    getById.mockResolvedValue(original ? { threadJid: original } : undefined)
+    const cursor = { oldestMsgId: 'old', oldestMsgFromMe: false, oldestMsgTimestampMs: 1700000000000, count: 50 }
+    const result = await request('POST', '/history-sync', cursor, chatId)
+    expect(result.statusCode).toBe(200)
+    expect(message.requestHistorySync).toHaveBeenCalledWith({ chatJid: expected, ...cursor })
   })
 
   it('pins a phone and unarchives it; GET/list expose flags', async () => {

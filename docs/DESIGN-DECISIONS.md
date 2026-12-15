@@ -32,7 +32,7 @@ Not affiliated with WhatsApp/Meta.
 | **Header auth preferred** | Keys stay out of access logs, proxies, and `Referer` |
 | **Instance inferred from API key** (dual routes) | Instance-key clients omit `:name` in the URL; admin always names the target |
 | **Per-session serial queue** | No races on message upsert, ack, and presence for a given instance |
-| **LID ↔ PN map + reconcile** | Modern WhatsApp identities without duplicate chat threads |
+| **LID ↔ PN map + reconcile** | Merge aliases for display. For private history, preserve the full JID and use the cursor’s mailbox address only for a verified alias of this chat. |
 | **Listen before WA boot** | Healthchecks stay green while reconnect/reconcile run in the background |
 | **WAM telemetry** (`@zapo-js/wam`, default on) | Wire parity with real WhatsApp Web analytics (`w:stats`) — better session fingerprint |
 | **Contract-first OpenAPI** | Scalar `/docs`, exportable `openapi.json`, guide SPA, GitHub Pages |

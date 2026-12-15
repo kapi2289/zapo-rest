@@ -1553,7 +1553,7 @@ export const ENDPOINTS: EndpointDoc[] = [
     path: '/v1/chats/{chatId}/history-sync',
     summary: 'Request on-demand history sync for a chat',
     description:
-      'Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events.',
+      'Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events. Full private JIDs retain their country code. A stored cursor uses the original mailbox JID when it belongs to the same conversation.',
     tags: ['Chats'],
     security: true,
     params: ['chatId'],

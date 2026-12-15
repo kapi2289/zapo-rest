@@ -26055,7 +26055,7 @@
         "tags": [
           "Chats"
         ],
-        "description": "Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events.",
+        "description": "Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events. Full private JIDs retain their country code. A stored cursor uses the original mailbox JID when it belongs to the same conversation.",
         "requestBody": {
           "required": true,
           "content": {

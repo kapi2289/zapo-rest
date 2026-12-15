@@ -188,7 +188,8 @@ export const GUIDE_PAGES: Record<string, GuidePage> = {
             <strong>Realtime certo</strong> — SSE para eventos da app; WebSocket só para VoIP
           </li>
           <li>
-            <strong>Identidade WA moderna</strong> — mapa LID ↔ PN + reconcile (sem histórico partido)
+            <strong>Identidade WA moderna</strong> — mapa LID ↔ PN + reconcile (sem histórico partido). A sincronização
+            do histórico privado usa o LID ou JID telefônico original da mensagem mais antiga da conversa.
           </li>
           <li>
             <strong>Boot ops-friendly</strong> — HTTP sobe antes do reconnect/reconcile longo (healthcheck verde)
@@ -1417,6 +1418,10 @@ curl -s -X POST "$BASE/v1/instances/sales-1/media/getBase64FromMediaMessage" \\
           </li>
         </ul>
         <Callout title="history-sync">
+          <p>
+            A sincronização do histórico privado usa o LID ou JID telefônico original da mensagem mais antiga da
+            conversa.
+          </p>
           <code>POST.../history-sync</code> pede backfill ao WhatsApp; chunks chegam como evento{' '}
           <code>history.sync</code>, não na resposta HTTP síncrona. Um bundle compartilhado depois que esta conta entra
           num grupo é importado com <code>HISTORY_GROUP_BUNDLES</code> ligado (padrão) e anunciado como{' '}

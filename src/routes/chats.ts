@@ -86,6 +86,18 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
     return jid
   }
 
+  // The phone indexes history by the original mailbox thread, even when the UI merges its aliases.
+  async function historyJid(name: string, chatId: string, oldestMsgId?: string): Promise<string> {
+    if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(chatId)) return resolveChatId(name, chatId)
+    if (!oldestMsgId) return chatId
+
+    const anchor = await manager.getMessageStores(name)?.messages.getById(oldestMsgId)
+    const original = anchor?.threadJid
+    if (!original || original === chatId || !lidMap) return chatId
+    const aliases = await lidMap.expandAliases(name, chatId)
+    return aliases.includes(original) ? original : chatId
+  }
+
   registerChatActions(app, deps, resolveChatId)
 
   r.get(
@@ -353,7 +365,7 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
         tags: ['Chats'],
         summary: 'Request on-demand history sync for a chat',
         description:
-          'Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events.',
+          'Asks WhatsApp to backfill older messages via `message.requestHistorySync`. Chunks arrive as `history.sync` events. Full private JIDs retain their country code. A stored cursor uses the original mailbox JID when it belongs to the same conversation.',
         security: [{ apiKey: [] }, { bearerAuth: [] }],
         params: ChatParams,
         body: z
@@ -371,7 +383,7 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesDeps> = async (app, deps) 
       const name = resolveInstanceName(request)
       const body = request.body ?? {}
       const client = manager.requireRegisteredClient(name)
-      const jid = await resolveChatId(name, params.chatId)
+      const jid = await historyJid(name, params.chatId, body.oldestMsgId)
       const result = await client.message.requestHistorySync({
         chatJid: jid,
         count: body.count,

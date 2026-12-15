@@ -81,7 +81,7 @@ You do **not** need to open another file to see why this stack is shaped this wa
 | **Header API keys preferred** | Keys out of access logs, proxies, and `Referer`. |
 | **Instance inferred from API key** (dual routes) | Named `/v1/instances/:name/...` always works; short `/v1/...` and `/v1/instance/...` for instance keys. Admin must pass `:name`. |
 | **Per-session serial queue** | No races on message upsert, ack, and presence for a given instance. |
-| **LID ↔ PN map + reconcile** | Modern WhatsApp identities without split chat history. |
+| **LID ↔ PN map + reconcile** | Merged chat history with the original mailbox address for backfill. |
 | **Listen before long WA boot** | Docker/Swarm healthchecks stay green while reconnect + lid reconcile run in the background. |
 | **WAM telemetry** (`@zapo-js/wam`, default on) | Client-side `w:stats` batches like a real WA Web tab — wire parity / less “headless” fingerprint. Disable with `WAM_ENABLED=false`. |
 | **Group history bundles** (`HISTORY_GROUP_BUNDLES`, default on) | History a member shares after you join lands in projections. A third party triggers the download — set `false` to skip it. |
@@ -363,7 +363,7 @@ Group calls: `POST .../calls` with `groupId` + `participants` (resolved to LIDs;
 
 ### History on QR pair
 
-`HISTORY_SYNC_ENABLED=true` (default). zapo processes history notifications; we mirror mailbox → `app_*` and emit `history.sync` webhooks. On-demand: `POST.../chats/:chatId/history-sync`.
+`HISTORY_SYNC_ENABLED=true` (default). zapo processes history notifications; we mirror mailbox → `app_*` and emit `history.sync` webhooks. For on-demand history use `POST /v1/chats/:chatId/history-sync` with the full JID. The oldest stored message selects the original LID or phone JID within this chat.
 
 `HISTORY_GROUP_BUNDLES=true` (default) does the same for a bundle another member shares after this account joins a group (`history.group`). Send one with `POST .../groups/:groupId/share-history` when the account has `group_history_send`.
 
@@ -496,7 +496,7 @@ GET /v1/instances/:name/chats
 GET /v1/chats                                   # instance key
 GET /v1/chats/:chatId/messages                 # optional ?before=<timestamp_ms>&beforeId=<message_id>
 POST /v1/instances/:name/chats/:chatId/messages/read
-POST /v1/instances/:name/chats/:chatId/history-sync
+POST /v1/chats/:chatId/history-sync
 POST /v1/chats/:chatId/pin                     # { "pinned": true }
 POST /v1/chats/:chatId/mute                    # { "muted": true, "durationSeconds": 3600 } or "until": ISO
 POST /v1/chats/:chatId/lock                    # { "locked": true }
